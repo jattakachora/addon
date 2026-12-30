@@ -88,6 +88,8 @@ def tmdb(path, **params):
 
 
 def passes_score(p, film):
+    if film["rating"] is None:
+        return p.get("allow_unrated", False)
     return film["rating"] > p.get("rating_above", 0) and film["votes"] >= p.get("min_votes", 0)
 
 
@@ -131,6 +133,8 @@ def kind_of(p):
 
 
 def passes_language(p, film):
+    if film.get("id") in p.get("include", []):   # added by hand, because TMDB has the wrong language
+        return True
     language = film["language"]
     return ((not p.get("original_languages") or language in p["original_languages"])
             and language not in p.get("not_languages", []))
@@ -158,8 +162,16 @@ def hindi_evidence(titles, own_names, votes):
     return ""
 
 
-def load_scored_films(playlists):
-    """Every film on IMDb that meets at least one playlist's score and vote rules."""
+def plain_name(name):
+    return re.sub(r"\W", "", name.lower())
+
+
+def load_scored_films(playlists, series_names):
+    """Every film on IMDb that meets at least one playlist's score and vote rules, or is added by hand.
+
+    Also fills series_names with {name: [(id, year)]}, to link TMDB series that lack an IMDb id.
+    """
+    added = {i for p in playlists for i in p.get("include", [])}
     scores = {}
     for r in imdb_rows("title.ratings.tsv.gz"):
         film = {"rating": float(r["averageRating"]), "votes": int(r["numVotes"])}
@@ -171,6 +183,10 @@ def load_scored_films(playlists):
     for r in imdb_rows("title.basics.tsv.gz"):
         i = r["tconst"]
         kind = KINDS.get(r["titleType"])
+        if kind == "series" and r["startYear"].isdigit():
+            series_names.setdefault(plain_name(r["primaryTitle"]), []).append((i, int(r["startYear"])))
+        if i in added and i not in scores:
+            scores[i] = {"rating": None, "votes": 0}
         if i not in scores or kind not in kinds or r["isAdult"] == "1":
             continue
         genres = shared.setdefault(r["genres"], [] if r["genres"] == "\\N" else r["genres"].split(","))
@@ -278,6 +294,7 @@ def look_up(memory, scored, today, pool, playlists, kind):
             "released": released, "at_home": at_home, "poster": m.get("poster_path"),
             "backdrop": m.get("backdrop_path"), "overview": m.get("overview") or ""}
         if series:
+            films[str(m["id"])]["name"] = m.get("name") or ""
             films[str(m["id"])]["keywords"] = [k["name"] for k in m.get("keywords", {}).get("results", [])]
 
     def details(tmdb_id):
@@ -309,7 +326,12 @@ def look_up(memory, scored, today, pool, playlists, kind):
     left = 0
     found = pool.map(lambda p: discover(p, today), [p for p in playlists if p.get("find_on_tmdb")])
     left += run(pool, details, sorted({i for group in found for i in group if str(i) not in films}))
+    if any(p.get("allow_unrated") for p in playlists):   # details saved before names were kept
+        left += run(pool, details, [k for k, f in films.items() if f["released"] and not f.get("name")
+                                    and any(p.get("allow_unrated") and passes_language(p, f) for p in playlists)])
     known = {f["imdb"] for f in films.values()}
+    run(pool, find, [i for p in playlists for i in p.get("include", [])
+                     if i in scored and i not in known and i not in ids])
     for p in playlists:      # in order, so the first rows are complete first
         if not p.get("find_on_imdb"):
             continue
@@ -332,6 +354,31 @@ def look_up(memory, scored, today, pool, playlists, kind):
     return left
 
 
+def join(memory, scored, series_names, playlists, today):
+    """IMDb's scores and TMDB's details together, one entry per film or series."""
+    joined = {}
+    for kind, group in (("movie", "films"), ("series", "series")):
+        unrated = [p for p in playlists if kind_of(p) == kind and p.get("allow_unrated")]
+        for f in memory[group].values():
+            if not f["released"] or f["released"] > today.isoformat():
+                continue
+            i, wanted = f["imdb"], any(passes_language(p, f) for p in unrated)
+            if not i and wanted and kind == "series":
+                year = int(f["released"][:4])
+                same = [n for n, y in series_names.get(plain_name(f.get("name") or ""), []) if abs(y - year) <= 1]
+                i = same[0] if len(same) == 1 else None
+            if i in scored and scored[i]["kind"] == kind:
+                joined[i] = {**scored[i], **f, "name": scored[i]["name"]}
+            elif i and wanted and i not in joined and f.get("name"):
+                joined[i] = {"id": i, "kind": kind, "genres": [], "rating": None, "votes": 0, "hindi": "", **f}
+    for p in playlists:
+        for i in p.get("include", []):    # added by hand, but unknown to TMDB
+            if i in scored and i not in joined and scored[i]["year"].isdigit():
+                joined[i] = {**scored[i], "released": scored[i]["year"] + "-01-01", "language": None, "at_home": True,
+                             "tmdb_genres": [], "keywords": [], "poster": None, "backdrop": None, "overview": ""}
+    return list(joined.values())
+
+
 def select(p, films):
     chosen = [f for f in films if f["kind"] == kind_of(p) and f["released"] >= p.get("released_from", "")
               and passes_score(p, f) and passes_genre(p, f) and passes_dub(p, f)
@@ -344,8 +391,12 @@ def select(p, films):
 
 def to_meta(f):
     meta = {"id": f["id"], "type": f["kind"], "name": f["name"], "posterShape": "poster",
-            "releaseInfo": f["released"][:4], "imdbRating": f"{f['rating']:.1f}",
+            "releaseInfo": f["released"][:4],
             "genres": f["genres"], "description": f["overview"]}
+    if f["rating"] is not None:
+        meta["imdbRating"] = f"{f['rating']:.1f}"
+    if not f["poster"]:
+        meta["poster"] = f"https://images.metahub.space/poster/medium/{f['id']}/img"
     if f["poster"]:
         meta["poster"] = IMG + "w500" + f["poster"]
     if f["backdrop"]:
@@ -398,14 +449,12 @@ def main():
     config = json.loads(Path("playlists.json").read_text(encoding="utf-8"))
     playlists = config["playlists"]
     memory = load_memory(config)
-    scored = load_scored_films(playlists)
+    series_names = {}
+    scored = load_scored_films(playlists, series_names)
     print(f"IMDb files read after {time.monotonic() - START:.0f} seconds")
     with ThreadPoolExecutor(WORKERS) as pool:
         left = sum(look_up(memory, scored, today, pool, playlists, kind) for kind in ("movie", "series"))
-    films = list({f["imdb"]: {**scored[f["imdb"]], **f} for group in ("films", "series")
-                  for f in memory[group].values()
-                  if f["imdb"] in scored and f["released"] and f["released"] <= today.isoformat()
-                  and scored[f["imdb"]]["kind"] == ("movie" if group == "films" else "series")}.values())
+    films = join(memory, scored, series_names, playlists, today)
     results = {p["id"]: select(p, films) for p in config["playlists"]}
     for p in config["playlists"]:
         print(f"{p['name']}: {len(results[p['id']])} films")

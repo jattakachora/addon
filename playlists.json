@@ -126,7 +126,9 @@
       "find_on_tmdb": true,
       "original_languages": ["pa"],
       "tmdb_min_votes": 0,
-      "may_be_empty": true
+      "may_be_empty": true,
+      "allow_unrated": true,
+      "include": ["tt22297578", "tt27853283", "tt15523340", "tt21599636", "tt39167281", "tt24244086", "tt18305678", "tt18305228", "tt26931921", "tt15381194", "tt17048656", "tt14557908", "tt17161814", "tt18305720", "tt21215068", "tt18305334", "tt19867712", "tt20234932", "tt34913309", "tt33341725", "tt14506764"]
     }
   ]
 }
