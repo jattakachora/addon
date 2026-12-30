@@ -10,3 +10,5 @@ Addon link: `https://addon-aj2.pages.dev/manifest.json`
 - `memory.json.gz` (published with the site): TMDB details from earlier builds, so each build only looks up new films. If a build runs out of time, the next one continues.
 
 "Hindi dubbed" rows go by the Hindi titles IMDb lists. No free source confirms the audio track.
+
+Series rows use `"type": "series"`. `sci_fi` decides which side a show falls on, because TMDB has one shared genre for sci-fi and fantasy series.

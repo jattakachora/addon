@@ -77,6 +77,56 @@
       "digital_only": true,
       "sort": "newest",
       "find_on_imdb": true
+    },
+    {
+      "id": "series-sci-fi-6-9-plus",
+      "name": "Sci-Fi Series 6.9+",
+      "type": "series",
+      "released_from": "2011-01-01",
+      "sort": "newest",
+      "find_on_tmdb": true,
+      "sci_fi": true,
+      "tmdb_genres": [10765],
+      "rating_above": 6.9,
+      "min_votes": 1000,
+      "original_languages": ["en"],
+      "find_on_imdb": true
+    },
+    {
+      "id": "series-english-7-9-plus",
+      "name": "English Series 7.9+ (no Sci-Fi)",
+      "type": "series",
+      "released_from": "2011-01-01",
+      "sort": "newest",
+      "find_on_tmdb": false,
+      "sci_fi": false,
+      "rating_above": 7.9,
+      "min_votes": 1000,
+      "original_languages": ["en"],
+      "find_on_imdb": true
+    },
+    {
+      "id": "series-hindi-7-plus",
+      "name": "Hindi Series 7+",
+      "type": "series",
+      "released_from": "2011-01-01",
+      "sort": "newest",
+      "find_on_tmdb": true,
+      "rating_above": 7.0,
+      "min_votes": 500,
+      "original_languages": ["hi"],
+      "tmdb_min_votes": 0
+    },
+    {
+      "id": "series-punjabi",
+      "name": "Punjabi Series",
+      "type": "series",
+      "released_from": "2011-01-01",
+      "sort": "newest",
+      "find_on_tmdb": true,
+      "original_languages": ["pa"],
+      "tmdb_min_votes": 0,
+      "may_be_empty": true
     }
   ]
 }

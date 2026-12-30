@@ -33,6 +33,14 @@ REFRESH_DAYS = 60          # refresh saved details older than this, a share each
 REFRESH_SHARE = 60         # one sixtieth of the saved films per build, so all are renewed by day 120
 TIME_LIMIT = 13 * 60       # stop new lookups here; Cloudflare stops a build at 20 minutes
 WORKERS = 24
+KINDS = {"movie": "movie", "tvMovie": "movie", "tvSeries": "series", "tvMiniSeries": "series"}
+SCI_FI_AND_FANTASY = 10765  # TMDB has one shared genre for series, so keywords tell them apart
+SCI_FI_WORDS = re.compile(r"science fiction|sci-?fi|\bspace|alien|dystopia|future|futuristic|time (travel|loop|machine)"
+                          r"|robot|android|artificial intelligence|\bai\b|superhero|super ?power|apocalyp|parallel (universe|world)"
+                          r"|alternate (universe|reality|history|timeline)|multiverse|cyber|virtual reality|simulation|mutant|clon(e|ing)"
+                          r"|experiment|technolog|planet|galaxy|star wars|star trek|genetic|extraterrestrial|\bufo|telekinesis|mecha", re.I)
+FANTASY_WORDS = re.compile(r"magic|dragon|witch|wizard|vampire|werewol|demon|ghost|fairy|faerie|kingdom|sword|myth|sorcer"
+                           r"|high fantasy|dark fantasy|\bgods?\b|angel|devil|\belf|elves|prophecy|afterlife|supernatural|occult", re.I)
 START = time.monotonic()
 local = threading.local()
 
@@ -83,8 +91,24 @@ def passes_score(p, film):
     return film["rating"] > p.get("rating_above", 0) and film["votes"] >= p.get("min_votes", 0)
 
 
+def is_sci_fi_series(imdb_genres, tmdb_genres, keywords):
+    if "Sci-Fi" in imdb_genres:
+        return True
+    if SCI_FI_AND_FANTASY not in tmdb_genres:
+        return False
+    sci_fi = sum(bool(SCI_FI_WORDS.search(k)) for k in keywords)
+    fantasy = sum(bool(FANTASY_WORDS.search(k)) for k in keywords)
+    if not sci_fi and not fantasy:
+        return "Fantasy" not in imdb_genres
+    return sci_fi > fantasy or (sci_fi == fantasy and "Fantasy" not in imdb_genres)
+
+
 def passes_genre(p, film):
     """IMDb's file lists only three genres per film, so TMDB's genres count too."""
+    if "sci_fi" in p:      # series; before TMDB is asked, "keywords" is missing and only IMDb's genres count
+        if "keywords" not in film:
+            return p["sci_fi"] == ("Sci-Fi" in film["genres"])
+        return p["sci_fi"] == is_sci_fi_series(film["genres"], film["tmdb_genres"], film["keywords"])
     imdb, tm = set(film["genres"]), set(film.get("tmdb_genres", []))
     if imdb & set(p.get("not_genres", [])) or tm & set(p.get("not_tmdb_genres", [])):
         return False
@@ -100,6 +124,10 @@ def passes_dub(p, film):
     """
     wanted = p.get("hindi_dub")
     return not wanted or film["hindi"] == "marked" or (wanted == "likely" and film["hindi"] == "likely")
+
+
+def kind_of(p):
+    return p.get("type", "movie")
 
 
 def passes_language(p, film):
@@ -138,13 +166,16 @@ def load_scored_films(playlists):
         if any(passes_score(p, film) for p in playlists):
             scores[r["tconst"]] = film
     hindi = load_hindi_titles() if any(p.get("hindi_dub") for p in playlists) else {}
-    films = {}
+    films, shared = {}, {}
+    kinds = {kind_of(p) for p in playlists}
     for r in imdb_rows("title.basics.tsv.gz"):
         i = r["tconst"]
-        if i not in scores or r["titleType"] not in ("movie", "tvMovie") or r["isAdult"] == "1":
+        kind = KINDS.get(r["titleType"])
+        if i not in scores or kind not in kinds or r["isAdult"] == "1":
             continue
-        films[i] = {**scores[i], "id": i, "name": r["primaryTitle"],
-                    "genres": [] if r["genres"] == "\\N" else r["genres"].split(","),
+        genres = shared.setdefault(r["genres"], [] if r["genres"] == "\\N" else r["genres"].split(","))
+        films[i] = {**scores[i], "id": i, "kind": kind, "name": r["primaryTitle"], "genres": genres,
+                    "year": r["startYear"],
                     "hindi": hindi_evidence(hindi.get(i, []), (r["primaryTitle"], r["originalTitle"]),
                                             scores[i]["votes"])}
     return films
@@ -152,7 +183,7 @@ def load_scored_films(playlists):
 
 def load_memory(config):
     """What earlier builds learnt. Stops the build if it can't be read, so films don't vanish for a day."""
-    empty = {"films": {}, "ids": {}}
+    empty = {}
     if not config.get("site_url"):
         return empty
     req = urllib.request.Request(f"{config['site_url']}/{MEMORY}?t={int(time.time())}",
@@ -198,15 +229,19 @@ def discover(p, today):
     """TMDB ids of films that TMDB puts in a playlist's genres or languages."""
     ids = set()
     for language in p.get("original_languages") or [None]:
+        path, day = ("/discover/tv", "first_air_date") if kind_of(p) == "series" else \
+                    ("/discover/movie", "primary_release_date")
         query = {"vote_count.gte": p.get("tmdb_min_votes", max(10, p.get("min_votes", 0) // 400)),
-                 "primary_release_date.lte": today.isoformat(), "sort_by": "primary_release_date.desc"}
+                 f"{day}.lte": today.isoformat(), "sort_by": f"{day}.desc"}
+        if p.get("released_from"):
+            query[f"{day}.gte"] = p["released_from"]
         if p.get("tmdb_genres"):
             query["with_genres"] = "|".join(map(str, p["tmdb_genres"]))
         if language:
             query["with_original_language"] = language
         page = pages = 1
         while page <= pages:
-            data = tmdb("/discover/movie", page=page, **query)
+            data = tmdb(path, page=page, **query)
             ids.update(m["id"] for m in data.get("results", []))
             pages = min(data.get("total_pages", 1), 500)
             page += 1
@@ -229,18 +264,30 @@ def is_at_home(m, today):
     return any(kind in offer for offer in providers.values() for kind in ("flatrate", "free", "ads", "rent"))
 
 
-def look_up(memory, scored, today, pool, playlists):
-    """Fill the memory with TMDB's details for every film a playlist might need."""
-    films, ids = memory["films"], memory["ids"]
+def look_up(memory, scored, today, pool, playlists, kind):
+    """Fill the memory with TMDB's details for every film (or series) a playlist might need."""
+    series = kind == "series"
+    films = memory.setdefault("series" if series else "films", {})
+    ids = memory.setdefault("series_ids" if series else "ids", {})
+    playlists = [p for p in playlists if kind_of(p) == kind]
     def save(m, imdb_id, at_home):
-        released = m.get("release_date") or ""
+        released = m.get("first_air_date" if series else "release_date") or ""
         films[str(m["id"])] = {
             "imdb": imdb_id, "checked": today.isoformat(), "language": m.get("original_language"),
             "tmdb_genres": m.get("genre_ids") or [g["id"] for g in m.get("genres", [])],
             "released": released, "at_home": at_home, "poster": m.get("poster_path"),
             "backdrop": m.get("backdrop_path"), "overview": m.get("overview") or ""}
+        if series:
+            films[str(m["id"])]["keywords"] = [k["name"] for k in m.get("keywords", {}).get("results", [])]
 
     def details(tmdb_id):
+        if series:
+            m = tmdb(f"/tv/{tmdb_id}", append_to_response="external_ids,keywords")
+            if m:
+                return save(m, m.get("external_ids", {}).get("imdb_id"), True)
+            films[str(tmdb_id)] = {"imdb": None, "checked": today.isoformat(), "language": None,
+                                   "released": "", "at_home": True}
+            return None
         m = tmdb(f"/movie/{tmdb_id}", append_to_response="release_dates,watch/providers")
         if m:
             save(m, m.get("imdb_id"), bool(m.get("release_date")) and is_at_home(m, today))
@@ -249,9 +296,13 @@ def look_up(memory, scored, today, pool, playlists):
                                    "released": "", "at_home": True}
 
     def find(imdb_id):
-        found = tmdb(f"/find/{imdb_id}", external_source="imdb_id").get("movie_results") or []
+        found = tmdb(f"/find/{imdb_id}", external_source="imdb_id").get("tv_results" if series else "movie_results") or []
         ids[imdb_id] = (found[0]["id"] if found else None, today.isoformat())
-        if found and str(found[0]["id"]) not in films:
+        if series and found and SCI_FI_AND_FANTASY in found[0].get("genre_ids", []):
+            details(found[0]["id"])
+        elif series and found:
+            save(found[0], imdb_id, True)
+        elif found and str(found[0]["id"]) not in films:
             released = found[0].get("release_date") or ""
             save(found[0], imdb_id, bool(released) and is_old(released, today))
 
@@ -262,8 +313,9 @@ def look_up(memory, scored, today, pool, playlists):
     for p in playlists:      # in order, so the first rows are complete first
         if not p.get("find_on_imdb"):
             continue
-        need = [f for f in scored.values() if f["id"] not in known and f["id"] not in ids
-                and passes_score(p, f) and passes_genre(p, f) and passes_dub(p, f)]
+        need = [f for f in scored.values() if f["kind"] == kind and f["id"] not in known and f["id"] not in ids
+                and passes_score(p, f) and passes_genre(p, f) and passes_dub(p, f)
+                and (not p.get("released_from") or f["year"] >= str(int(p["released_from"][:4]) - 1))]
         left += run(pool, find, [f["id"] for f in sorted(need, key=lambda f: -f["votes"])])
     # recent films may have reached streaming since the last build
     recent = [k for k, f in films.items() if f["imdb"] in scored and not f["at_home"]
@@ -276,12 +328,13 @@ def look_up(memory, scored, today, pool, playlists):
     run(pool, details, [k for _, k in old[:len(films) // REFRESH_SHARE + 1]])
     unknown = sorted((day, k) for k, (t, day) in ids.items() if t is None and day < cutoff)
     run(pool, find, [k for _, k in unknown[:len(ids) // REFRESH_SHARE + 1]])
-    print(f"{len(films)} films known, {left} lookups left for the next build")
+    print(f"{len(films)} {'series' if series else 'films'} known, {left} lookups left for the next build")
     return left
 
 
 def select(p, films):
-    chosen = [f for f in films if passes_score(p, f) and passes_genre(p, f) and passes_dub(p, f)
+    chosen = [f for f in films if f["kind"] == kind_of(p) and f["released"] >= p.get("released_from", "")
+              and passes_score(p, f) and passes_genre(p, f) and passes_dub(p, f)
               and passes_language(p, f) and (f["at_home"] or not p.get("digital_only"))]
     keys = {"newest": lambda f: (f["released"], f["votes"]),
             "rating": lambda f: (f["rating"], f["votes"]),
@@ -290,7 +343,7 @@ def select(p, films):
 
 
 def to_meta(f):
-    meta = {"id": f["id"], "type": "movie", "name": f["name"], "posterShape": "poster",
+    meta = {"id": f["id"], "type": f["kind"], "name": f["name"], "posterShape": "poster",
             "releaseInfo": f["released"][:4], "imdbRating": f"{f['rating']:.1f}",
             "genres": f["genres"], "description": f["overview"]}
     if f["poster"]:
@@ -309,23 +362,23 @@ def write_site(config, results, today, memory, left):
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir()
     (OUT / MEMORY).write_bytes(gzip.compress(json.dumps(memory, separators=(",", ":")).encode("utf-8")))
-    note = f"<p>{left} films still to look up; the next build continues.</p>" if left else ""
+    note = f"<p>{left} titles still to look up; the next build continues.</p>" if left else ""
     write_json(OUT / "manifest.json", {
         "id": "community.my-nuvio-playlists",
         "version": f"1.{today:%Y%m%d}.0",
         "name": config["addon_name"],
         "description": "Personal film playlists by IMDb score. Rebuilt daily.",
-        "resources": ["catalog"], "types": ["movie"], "idPrefixes": ["tt"],
-        "catalogs": [{"type": "movie", "id": p["id"], "name": p["name"],
+        "resources": ["catalog"], "types": ["movie", "series"], "idPrefixes": ["tt"],
+        "catalogs": [{"type": kind_of(p), "id": p["id"], "name": p["name"],
                       "extra": [{"name": "skip", "isRequired": False}]} for p in config["playlists"]]})
     for p in config["playlists"]:
         metas = [to_meta(f) for f in results[p["id"]]]
-        base = OUT / "catalog" / "movie"
+        base = OUT / "catalog" / kind_of(p)
         write_json(base / f"{p['id']}.json", {"metas": metas[:PAGE]})
         for skip in range(0, len(metas), PAGE):
             write_json(base / p["id"] / f"skip={skip}.json", {"metas": metas[skip:skip + PAGE]})
         write_json(base / p["id"] / f"skip={len(metas)}.json", {"metas": []})  # end of list
-    rows = "".join(f"<li>{html.escape(p['name'])}: {len(results[p['id']])} films</li>"
+    rows = "".join(f"<li>{html.escape(p['name'])}: {len(results[p['id']])} {'series' if kind_of(p) == 'series' else 'films'}</li>"
                    for p in config["playlists"])
     (OUT / "index.html").write_text(f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width"><title>{html.escape(config['addon_name'])}</title>
@@ -348,13 +401,15 @@ def main():
     scored = load_scored_films(playlists)
     print(f"IMDb files read after {time.monotonic() - START:.0f} seconds")
     with ThreadPoolExecutor(WORKERS) as pool:
-        left = look_up(memory, scored, today, pool, playlists)
-    films = list({f["imdb"]: {**scored[f["imdb"]], **f} for f in memory["films"].values()
-                  if f["imdb"] in scored and f["released"] and f["released"] <= today.isoformat()}.values())
+        left = sum(look_up(memory, scored, today, pool, playlists, kind) for kind in ("movie", "series"))
+    films = list({f["imdb"]: {**scored[f["imdb"]], **f} for group in ("films", "series")
+                  for f in memory[group].values()
+                  if f["imdb"] in scored and f["released"] and f["released"] <= today.isoformat()
+                  and scored[f["imdb"]]["kind"] == ("movie" if group == "films" else "series")}.values())
     results = {p["id"]: select(p, films) for p in config["playlists"]}
     for p in config["playlists"]:
         print(f"{p['name']}: {len(results[p['id']])} films")
-        if not results[p["id"]]:   # stop here, so yesterday's working list stays online
+        if not results[p["id"]] and not p.get("may_be_empty"):   # stop here, so yesterday's working list stays online
             sys.exit(f"'{p['name']}' came out empty, so nothing was published.")
     write_site(config, results, today, memory, left)
     print(f"Finished after {time.monotonic() - START:.0f} seconds")
