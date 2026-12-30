@@ -280,7 +280,14 @@ def is_at_home(m, today):
     return any(kind in offer for offer in providers.values() for kind in ("flatrate", "free", "ads", "rent"))
 
 
-def look_up(memory, scored, today, pool, playlists, kind):
+def latest_season(m, today):
+    """First air date of the newest season that has started, leaving out specials (season 0)."""
+    dates = [x["air_date"] for x in m.get("seasons") or []
+             if x.get("season_number") and x.get("air_date") and x["air_date"] <= today.isoformat()]
+    return max(dates, default="")
+
+
+def look_up(memory, scored, today, pool, playlists, kind, series_names):
     """Fill the memory with TMDB's details for every film (or series) a playlist might need."""
     series = kind == "series"
     films = memory.setdefault("series" if series else "films", {})
@@ -295,6 +302,8 @@ def look_up(memory, scored, today, pool, playlists, kind):
             "backdrop": m.get("backdrop_path"), "overview": m.get("overview") or ""}
         if series:
             films[str(m["id"])]["name"] = m.get("name") or ""
+            if "seasons" in m:
+                films[str(m["id"])]["latest_season"] = latest_season(m, today)
             films[str(m["id"])]["keywords"] = [k["name"] for k in m.get("keywords", {}).get("results", [])]
 
     def details(tmdb_id):
@@ -344,6 +353,11 @@ def look_up(memory, scored, today, pool, playlists, kind):
               and any(p.get("digital_only") and passes_score(p, scored[f["imdb"]]) and passes_language(p, f)
                       for p in playlists)]
     left += run(pool, details, recent)
+    if series:      # every series on show, every day, so a new season moves it up
+        shown = {f["tmdb"] for f in join(memory, scored, series_names, playlists, today, ("series",))
+                 if "tmdb" in f and any(select(p, [f]) for p in playlists)}
+        left += run(pool, details, [k for k in sorted(shown) if films[k]["checked"] < today.isoformat()
+                                    or "latest_season" not in films[k]])
     # renew the oldest saved details; until then the old ones stay in use
     cutoff = (today - timedelta(days=REFRESH_DAYS)).isoformat()
     old = sorted((f["checked"], k) for k, f in films.items() if f["checked"] < cutoff)
@@ -354,12 +368,15 @@ def look_up(memory, scored, today, pool, playlists, kind):
     return left
 
 
-def join(memory, scored, series_names, playlists, today):
+def join(memory, scored, series_names, playlists, today, kinds=("movie", "series")):
     """IMDb's scores and TMDB's details together, one entry per film or series."""
     joined = {}
     for kind, group in (("movie", "films"), ("series", "series")):
+        if kind not in kinds:
+            continue
         unrated = [p for p in playlists if kind_of(p) == kind and p.get("allow_unrated")]
-        for f in memory[group].values():
+        for k, f in memory[group].items():
+            f = {**f, "tmdb": k}
             if not f["released"] or f["released"] > today.isoformat():
                 continue
             i, wanted = f["imdb"], any(passes_language(p, f) for p in unrated)
@@ -372,7 +389,7 @@ def join(memory, scored, series_names, playlists, today):
             elif i and wanted and i not in joined and f.get("name"):
                 joined[i] = {"id": i, "kind": kind, "genres": [], "rating": None, "votes": 0, "hindi": "", **f}
     for p in playlists:
-        for i in p.get("include", []):    # added by hand, but unknown to TMDB
+        for i in p.get("include", []) if kind_of(p) in kinds else []:    # added by hand, but unknown to TMDB
             if i in scored and i not in joined and scored[i]["year"].isdigit():
                 joined[i] = {**scored[i], "released": scored[i]["year"] + "-01-01", "language": None, "at_home": True,
                              "tmdb_genres": [], "keywords": [], "poster": None, "backdrop": None, "overview": ""}
@@ -384,6 +401,7 @@ def select(p, films):
               and passes_score(p, f) and passes_genre(p, f) and passes_dub(p, f)
               and passes_language(p, f) and (f["at_home"] or not p.get("digital_only"))]
     keys = {"newest": lambda f: (f["released"], f["votes"]),
+            "latest_season": lambda f: (f.get("latest_season") or f["released"], f["votes"]),
             "rating": lambda f: (f["rating"], f["votes"]),
             "votes": lambda f: f["votes"]}
     return sorted(chosen, key=keys[p.get("sort", "newest")], reverse=True)
@@ -393,6 +411,9 @@ def to_meta(f):
     meta = {"id": f["id"], "type": f["kind"], "name": f["name"], "posterShape": "poster",
             "releaseInfo": f["released"][:4],
             "genres": f["genres"], "description": f["overview"]}
+    latest = (f.get("latest_season") or "")[:4]
+    if latest > f["released"][:4]:
+        meta["releaseInfo"] += f"\u2013{latest}"      # for example 2016-2025, first and latest season
     if f["rating"] is not None:
         meta["imdbRating"] = f"{f['rating']:.1f}"
     if not f["poster"]:
@@ -453,7 +474,7 @@ def main():
     scored = load_scored_films(playlists, series_names)
     print(f"IMDb files read after {time.monotonic() - START:.0f} seconds")
     with ThreadPoolExecutor(WORKERS) as pool:
-        left = sum(look_up(memory, scored, today, pool, playlists, kind) for kind in ("movie", "series"))
+        left = sum(look_up(memory, scored, today, pool, playlists, kind, series_names) for kind in ("movie", "series"))
     films = join(memory, scored, series_names, playlists, today)
     results = {p["id"]: select(p, films) for p in config["playlists"]}
     for p in config["playlists"]:
