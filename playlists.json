@@ -5,6 +5,7 @@
       "id": "sci-fi-6-plus",
       "name": "Sci-Fi 6+",
       "genres": ["Sci-Fi"],
+      "tmdb_genres": [878],
       "rating_above": 6.0,
       "min_votes": 1000,
       "original_languages": ["en"],

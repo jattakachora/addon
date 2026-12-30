@@ -61,14 +61,20 @@ def tmdb(path, **params):
     raise RuntimeError(f"TMDB failed for {path}: {problem}")
 
 
-def passes_imdb(p, film):
-    return (film["rating"] > p["rating_above"]
-            and film["votes"] >= p["min_votes"]
-            and (not p.get("genres") or set(p["genres"]) & set(film["genres"])))
+def passes_score(p, film):
+    return film["rating"] > p["rating_above"] and film["votes"] >= p["min_votes"]
 
 
-def load_candidates(playlists):
-    """Films matching at least one playlist on IMDb score, votes and genre."""
+def passes_genre(p, film):
+    """IMDb's file lists only three genres per film, so TMDB's genres count too."""
+    wanted_imdb, wanted_tmdb = set(p.get("genres", [])), set(p.get("tmdb_genres", []))
+    if not wanted_imdb and not wanted_tmdb:
+        return True
+    return bool(wanted_imdb & set(film["genres"]) or wanted_tmdb & set(film.get("tmdb_genres", [])))
+
+
+def load_scored_films(playlists):
+    """Every film on IMDb that meets at least one playlist's score and vote rules."""
     low_rating = min(p["rating_above"] for p in playlists)
     low_votes = min(p["min_votes"] for p in playlists)
     scores = {}
@@ -78,38 +84,69 @@ def load_candidates(playlists):
             scores[r["tconst"]] = (rating, votes)
     films = {}
     for r in imdb_rows("title.basics.tsv.gz"):
-        if r["tconst"] not in scores or r["titleType"] != "movie" or r["isAdult"] == "1":
+        if r["tconst"] not in scores or r["titleType"] not in ("movie", "tvMovie") or r["isAdult"] == "1":
             continue
         rating, votes = scores[r["tconst"]]
-        film = {"id": r["tconst"], "name": r["primaryTitle"], "year": r["startYear"],
+        film = {"id": r["tconst"], "name": r["primaryTitle"],
                 "genres": [] if r["genres"] == "\\N" else r["genres"].split(","),
                 "rating": rating, "votes": votes}
-        if any(passes_imdb(p, film) for p in playlists):
+        if any(passes_score(p, film) for p in playlists):
             films[film["id"]] = film
     return films
 
 
-def add_tmdb(film, today):
-    """Add language, date, artwork and home-release status. None if TMDB lacks the film."""
-    found = tmdb(f"/find/{film['id']}", external_source="imdb_id").get("movie_results") or []
-    if not found:
-        return None
-    m = found[0]
+def discover(playlists, today):
+    """TMDB ids of films that TMDB puts in a playlist's genres."""
+    ids = set()
+    for p in playlists:
+        if not p.get("tmdb_genres"):
+            continue
+        for language in p.get("original_languages") or [None]:
+            query = {"with_genres": "|".join(map(str, p["tmdb_genres"])), "vote_count.gte": 10,
+                     "primary_release_date.lte": today.isoformat(), "sort_by": "primary_release_date.desc"}
+            if language:
+                query["with_original_language"] = language
+            page = pages = 1
+            while page <= pages:
+                data = tmdb("/discover/movie", page=page, **query)
+                ids.update(m["id"] for m in data.get("results", []))
+                pages = min(data.get("total_pages", 1), 500)
+                page += 1
+    return ids
+
+
+def find_tmdb_id(imdb_id):
+    found = tmdb(f"/find/{imdb_id}", external_source="imdb_id").get("movie_results") or []
+    return found[0]["id"] if found else None
+
+
+def is_at_home(m, today):
+    """Released on digital, disc or TV anywhere, or listed on a streaming or rental service."""
+    if m["release_date"] < (today - timedelta(days=RECENT_DAYS)).isoformat():
+        return True
+    for country in m.get("release_dates", {}).get("results", []):
+        for d in country["release_dates"]:
+            if d["type"] in HOME_RELEASES and d["release_date"][:10] <= today.isoformat():
+                return True
+    providers = m.get("watch/providers", {}).get("results", {})
+    return any(kind in offer for offer in providers.values() for kind in ("flatrate", "free", "ads", "rent"))
+
+
+def add_tmdb(tmdb_id, scored, today):
+    """Join TMDB's details to the film's IMDb score. None if it can't be used."""
+    m = tmdb(f"/movie/{tmdb_id}", append_to_response="release_dates,watch/providers")
+    film = scored.get(m.get("imdb_id"))
     released = m.get("release_date") or ""
-    if not released or released > today.isoformat():
+    if not film or not released or released > today.isoformat():
         return None
-    at_home = True
-    if released >= (today - timedelta(days=RECENT_DAYS)).isoformat():
-        countries = tmdb(f"/movie/{m['id']}/release_dates").get("results", [])
-        at_home = any(d["type"] in HOME_RELEASES and d["release_date"][:10] <= today.isoformat()
-                      for c in countries for d in c["release_dates"])
-    return {**film, "language": m.get("original_language"), "released": released, "at_home": at_home,
+    return {**film, "tmdb_genres": [g["id"] for g in m.get("genres", [])],
+            "language": m.get("original_language"), "released": released, "at_home": is_at_home(m, today),
             "poster": m.get("poster_path"), "backdrop": m.get("backdrop_path"),
             "overview": m.get("overview") or ""}
 
 
 def select(p, films):
-    chosen = [f for f in films if passes_imdb(p, f)
+    chosen = [f for f in films if passes_score(p, f) and passes_genre(p, f)
               and (not p.get("original_languages") or f["language"] in p["original_languages"])
               and (f["at_home"] or not p.get("digital_only"))]
     keys = {"newest": lambda f: (f["released"], f["votes"]),
@@ -169,10 +206,15 @@ def main():
         sys.exit("TMDB_API_KEY is missing. Add it under Settings > Secrets and variables > Actions.")
     today = date.today()
     config = json.loads(Path("playlists.json").read_text(encoding="utf-8"))
-    candidates = load_candidates(config["playlists"])
-    print(f"{len(candidates)} films match on IMDb score, votes and genre")
-    with ThreadPoolExecutor(8) as pool:
-        films = [f for f in pool.map(lambda f: add_tmdb(f, today), candidates.values()) if f]
+    playlists = config["playlists"]
+    scored = load_scored_films(playlists)
+    by_imdb = [f["id"] for f in scored.values()
+               if any(passes_score(p, f) and passes_genre(p, f) for p in playlists)]
+    with ThreadPoolExecutor(12) as pool:
+        ids = {i for i in pool.map(find_tmdb_id, by_imdb) if i} | discover(playlists, today)
+        print(f"{len(scored)} films pass on score, {len(ids)} to check on TMDB")
+        found = pool.map(lambda i: add_tmdb(i, scored, today), sorted(ids))
+        films = list({f["id"]: f for f in found if f}.values())
     results = {p["id"]: select(p, films) for p in config["playlists"]}
     for p in config["playlists"]:
         print(f"{p['name']}: {len(results[p['id']])} films")
