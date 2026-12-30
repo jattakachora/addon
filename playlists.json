@@ -1,5 +1,6 @@
 {
   "addon_name": "My Playlists",
+  "site_url": "https://addon-aj2.pages.dev",
   "playlists": [
     {
       "id": "sci-fi-6-plus",
@@ -10,7 +11,9 @@
       "min_votes": 1000,
       "original_languages": ["en"],
       "digital_only": true,
-      "sort": "newest"
+      "sort": "newest",
+      "find_on_tmdb": true,
+      "find_on_imdb": true
     },
     {
       "id": "sci-fi-world-6-plus",
@@ -21,7 +24,59 @@
       "min_votes": 10000,
       "original_languages": ["hi", "ta", "te", "ml", "kn", "pa", "ja", "ko", "zh", "cn", "fr", "es", "de", "it", "ru", "sv", "da", "no", "pt", "pl", "th", "id"],
       "digital_only": true,
-      "sort": "newest"
+      "sort": "newest",
+      "find_on_tmdb": true,
+      "find_on_imdb": true
+    },
+    {
+      "id": "hindi-6-5-plus",
+      "name": "Hindi 6.5+",
+      "rating_above": 6.5,
+      "min_votes": 500,
+      "original_languages": ["hi"],
+      "tmdb_min_votes": 1,
+      "digital_only": true,
+      "sort": "newest",
+      "find_on_tmdb": true
+    },
+    {
+      "id": "hindi-dubbed-indian",
+      "name": "Hindi Dubbed Indian",
+      "hindi_dub": "likely",
+      "original_languages": ["ta", "te", "ml", "kn", "bn", "mr", "gu", "pa", "or", "as"],
+      "digital_only": false,
+      "sort": "newest",
+      "find_on_imdb": true
+    },
+    {
+      "id": "hindi-dubbed-foreign",
+      "name": "Hindi Dubbed Foreign",
+      "hindi_dub": "marked",
+      "not_languages": ["hi", "ur", "sa", "bh", "ta", "te", "ml", "kn", "bn", "mr", "gu", "pa", "or", "as"],
+      "digital_only": true,
+      "sort": "newest",
+      "find_on_imdb": true
+    },
+    {
+      "id": "punjabi",
+      "name": "Punjabi",
+      "original_languages": ["pa"],
+      "tmdb_min_votes": 0,
+      "digital_only": false,
+      "sort": "newest",
+      "find_on_tmdb": true
+    },
+    {
+      "id": "english-6-9-plus",
+      "name": "English 6.9+ (no Sci-Fi)",
+      "rating_above": 6.9,
+      "min_votes": 1000,
+      "original_languages": ["en"],
+      "not_genres": ["Sci-Fi"],
+      "not_tmdb_genres": [878],
+      "digital_only": true,
+      "sort": "newest",
+      "find_on_imdb": true
     }
   ]
 }
