@@ -1,0 +1,15 @@
+{
+  "addon_name": "My Playlists",
+  "playlists": [
+    {
+      "id": "sci-fi-6-plus",
+      "name": "Sci-Fi 6+",
+      "genres": ["Sci-Fi"],
+      "rating_above": 6.0,
+      "min_votes": 1000,
+      "original_languages": ["en"],
+      "digital_only": true,
+      "sort": "newest"
+    }
+  ]
+}
