@@ -102,7 +102,7 @@ def discover(playlists, today):
         if not p.get("tmdb_genres"):
             continue
         for language in p.get("original_languages") or [None]:
-            query = {"with_genres": "|".join(map(str, p["tmdb_genres"])), "vote_count.gte": 10,
+            query = {"with_genres": "|".join(map(str, p["tmdb_genres"])), "vote_count.gte": max(10, p["min_votes"] // 400),
                      "primary_release_date.lte": today.isoformat(), "sort_by": "primary_release_date.desc"}
             if language:
                 query["with_original_language"] = language

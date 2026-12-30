@@ -11,6 +11,17 @@
       "original_languages": ["en"],
       "digital_only": true,
       "sort": "newest"
+    },
+    {
+      "id": "sci-fi-world-6-plus",
+      "name": "Sci-Fi World 6+",
+      "genres": ["Sci-Fi"],
+      "tmdb_genres": [878],
+      "rating_above": 6.0,
+      "min_votes": 10000,
+      "original_languages": ["hi", "ta", "te", "ml", "kn", "pa", "ja", "ko", "zh", "cn", "fr", "es", "de", "it", "ru", "sv", "da", "no", "pt", "pl", "th", "id"],
+      "digital_only": true,
+      "sort": "newest"
     }
   ]
 }
