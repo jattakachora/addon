@@ -141,6 +141,12 @@ def passes_language(p, film):
             and language not in p.get("not_languages", []))
 
 
+def passes_language_score(p, film):
+    """Extra score rule for one language, for example English above 6 while Hindi can have any score."""
+    rule = p.get("score_by_language", {}).get(film["language"])
+    return not rule or passes_score(rule, film)
+
+
 def load_hindi_titles():
     """Hindi titles from IMDb's (very large) file of alternative titles: {id: [(title, note)]}."""
     titles = {}
@@ -248,7 +254,8 @@ def discover(p, today):
     for language in p.get("original_languages") or [None]:
         path, day = ("/discover/tv", "first_air_date") if kind_of(p) == "series" else \
                     ("/discover/movie", "primary_release_date")
-        query = {"vote_count.gte": p.get("tmdb_min_votes", max(10, p.get("min_votes", 0) // 400)),
+        votes = p.get("tmdb_min_votes", max(10, p.get("min_votes", 0) // 400))
+        query = {"vote_count.gte": votes.get(language, 0) if isinstance(votes, dict) else votes,
                  f"{day}.lte": today.isoformat(), "sort_by": f"{day}.desc"}
         if p.get("released_from"):
             query[f"{day}.gte"] = p["released_from"]
@@ -281,6 +288,20 @@ def is_at_home(m, today):
     return any(kind in offer for offer in providers.values() for kind in ("flatrate", "free", "ads", "rent"))
 
 
+def cinema_date(m, today):
+    """When a film reached cinemas: the latest of its UK, Indian and US openings so far, else the first elsewhere."""
+    opened = {}
+    for country in m.get("release_dates", {}).get("results", []):
+        for kind in (3, 2):       # normal cinema release, else a limited one
+            dates = [d["release_date"][:10] for d in country["release_dates"] if d["type"] == kind]
+            if dates:
+                if min(dates) <= today.isoformat():
+                    opened[country.get("iso_3166_1")] = min(dates)
+                break
+    main = [opened[c] for c in ("GB", "IN", "US") if c in opened]
+    return max(main) if main else min(opened.values(), default="")
+
+
 def latest_season(m, today):
     """First air date of the newest season that has started, leaving out specials (season 0)."""
     dates = [x["air_date"] for x in m.get("seasons") or []
@@ -301,6 +322,8 @@ def look_up(memory, scored, today, pool, playlists, kind, series_names):
             "tmdb_genres": m.get("genre_ids") or [g["id"] for g in m.get("genres", [])],
             "released": released, "at_home": at_home, "poster": m.get("poster_path"),
             "backdrop": m.get("backdrop_path"), "overview": m.get("overview") or ""}
+        if not series and not at_home:     # may be in cinemas now
+            films[str(m["id"])].update(name=m.get("title") or "", cinema=cinema_date(m, today))
         if series:
             films[str(m["id"])]["name"] = m.get("name") or ""
             if "seasons" in m:
@@ -336,9 +359,10 @@ def look_up(memory, scored, today, pool, playlists, kind, series_names):
     left = 0
     found = pool.map(lambda p: discover(p, today), [p for p in playlists if p.get("find_on_tmdb")])
     left += run(pool, details, sorted({i for group in found for i in group if str(i) not in films}))
-    if any(p.get("allow_unrated") for p in playlists):   # details saved before names were kept
+    if any(p.get("allow_unrated") and not p.get("cinema_from") for p in playlists):   # details saved before names were kept
         left += run(pool, details, [k for k, f in films.items() if f["released"] and not f.get("name")
-                                    and any(p.get("allow_unrated") and passes_language(p, f) for p in playlists)])
+                                    and any(p.get("allow_unrated") and not p.get("cinema_from")
+                                            and passes_language(p, f) for p in playlists)])
     known = {f["imdb"] for f in films.values()}
     run(pool, find, [i for p in playlists for i in p.get("include", [])
                      if i in scored and i not in known and i not in ids])
@@ -350,9 +374,14 @@ def look_up(memory, scored, today, pool, playlists, kind, series_names):
                 and (not p.get("released_from") or f["year"] >= str(int(p["released_from"][:4]) - 1))]
         left += run(pool, find, [f["id"] for f in sorted(need, key=lambda f: -f["votes"])])
     # recent films may have reached streaming since the last build
-    recent = [k for k, f in films.items() if f["imdb"] in scored and not f["at_home"]
-              and any(p.get("digital_only") and passes_score(p, scored[f["imdb"]]) and passes_language(p, f)
-                      for p in playlists)]
+    def worth_checking(p, f):
+        if p.get("cinema_from"):
+            scores = scored.get(f["imdb"], {"rating": None, "votes": 0})
+            return f["released"] >= p["released_from"] and passes_language(p, f) and \
+                passes_language_score(p, {**f, "rating": scores["rating"], "votes": scores["votes"]})
+        return p.get("digital_only") and f["imdb"] in scored and passes_score(p, scored[f["imdb"]]) \
+            and passes_language(p, f)
+    recent = [k for k, f in films.items() if not f["at_home"] and any(worth_checking(p, f) for p in playlists)]
     left += run(pool, details, recent)
     if series:      # every series on show, every day, so a new season moves it up
         shown = {f["tmdb"] for f in join(memory, scored, series_names, playlists, today, ("series",))
@@ -400,9 +429,12 @@ def join(memory, scored, series_names, playlists, today, kinds=("movie", "series
 def select(p, films):
     chosen = [f for f in films if f["kind"] == kind_of(p) and f["released"] >= p.get("released_from", "")
               and passes_score(p, f) and passes_genre(p, f) and passes_dub(p, f)
-              and passes_language(p, f) and (f["at_home"] or not p.get("digital_only"))]
+              and passes_language(p, f) and (f["at_home"] or not p.get("digital_only"))
+              and passes_language_score(p, f)
+              and (not p.get("cinema_from") or not f["at_home"] and f.get("cinema", "") >= p["cinema_from"])]
     keys = {"newest": lambda f: (f["released"], f["votes"]),
             "latest_season": lambda f: (f.get("latest_season") or f["released"], f["votes"]),
+            "cinema": lambda f: (f.get("cinema", ""), f["votes"]),
             "rating": lambda f: (f["rating"], f["votes"]),
             "votes": lambda f: f["votes"]}
     return sorted(chosen, key=keys[p.get("sort", "newest")], reverse=True)
@@ -491,6 +523,10 @@ def main():
     today = date.today()
     config = json.loads(Path("playlists.json").read_text(encoding="utf-8"))
     playlists = [p for p in config["playlists"] if "mix" not in p]
+    for p in playlists:
+        if p.get("in_cinemas_days"):      # "released_from" allows for festival premieres long before the opening
+            p["cinema_from"] = (today - timedelta(days=p["in_cinemas_days"])).isoformat()
+            p["released_from"] = (today - timedelta(days=365)).isoformat()
     memory = load_memory(config)
     series_names = {}
     scored = load_scored_films(playlists, series_names)

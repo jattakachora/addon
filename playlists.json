@@ -15,6 +15,18 @@
       ]
     },
     {
+      "id": "in-cinemas",
+      "name": "In Cinemas",
+      "in_cinemas_days": 60,
+      "original_languages": ["en", "hi", "pa"],
+      "score_by_language": {"en": {"rating_above": 6.0, "min_votes": 200}},
+      "allow_unrated": true,
+      "tmdb_min_votes": {"en": 3},
+      "sort": "cinema",
+      "find_on_tmdb": true,
+      "may_be_empty": true
+    },
+    {
       "id": "sci-fi-6-plus",
       "name": "Sci-Fi 6+",
       "genres": ["Sci-Fi"],
