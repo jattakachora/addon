@@ -14,3 +14,13 @@ Addon link: `https://addon-aj2.pages.dev/manifest.json`
 Series rows use `"type": "series"`. `sci_fi` decides which side a show falls on, because TMDB has one shared genre for sci-fi and fantasy series.
 
 A row with `"mix"` (Surprise Me) picks a few films from other rows each day, without repeats until each pool has been used up.
+
+## Series episodes from YouTube
+
+Opening an episode searches YouTube for it (no key needed) and offers every upload that matches, best first. Nuvio plays them itself.
+
+- `youtube.js`: the search, the title matching and the ranking. Videos under 15 minutes are skipped (`MIN_SECONDS`).
+- `functions/`: the two addresses Nuvio calls, run by Cloudflare Pages: `stream` for videos, and `meta` for series that have no episode list elsewhere.
+- `series.json` (published with the site): names, languages and season sizes of the series in the rows.
+- Answers are saved for a week, or for a day if nothing was found. Raise `CACHE_VERSION` after changing the rules.
+- Tests: `node --test tests/*.mjs`

@@ -328,6 +328,9 @@ def look_up(memory, scored, today, pool, playlists, kind, series_names):
             films[str(m["id"])]["name"] = m.get("name") or ""
             if "seasons" in m:
                 films[str(m["id"])]["latest_season"] = latest_season(m, today)
+                films[str(m["id"])]["season_sizes"] = {str(x["season_number"]): x.get("episode_count") or 0
+                                                       for x in m["seasons"] if x.get("season_number")}
+                films[str(m["id"])]["original"] = m.get("original_name") or ""
             films[str(m["id"])]["keywords"] = [k["name"] for k in m.get("keywords", {}).get("results", [])]
 
     def details(tmdb_id):
@@ -387,7 +390,7 @@ def look_up(memory, scored, today, pool, playlists, kind, series_names):
         shown = {f["tmdb"] for f in join(memory, scored, series_names, playlists, today, ("series",))
                  if "tmdb" in f and any(select(p, [f]) for p in playlists)}
         left += run(pool, details, [k for k in sorted(shown) if films[k]["checked"] < today.isoformat()
-                                    or "latest_season" not in films[k]])
+                                    or "season_sizes" not in films[k]])
     # renew the oldest saved details; until then the old ones stay in use
     cutoff = (today - timedelta(days=REFRESH_DAYS)).isoformat()
     old = sorted((f["checked"], k) for k, f in films.items() if f["checked"] < cutoff)
@@ -415,7 +418,7 @@ def join(memory, scored, series_names, playlists, today, kinds=("movie", "series
                 same = [n for n, y in series_names.get(plain_name(f.get("name") or ""), []) if abs(y - year) <= 1]
                 i = same[0] if len(same) == 1 else None
             if i in scored and scored[i]["kind"] == kind:
-                joined[i] = {**scored[i], **f, "name": scored[i]["name"]}
+                joined[i] = {**scored[i], **f, "name": scored[i]["name"], "tmdb_name": f.get("name")}
             elif i and wanted and i not in joined and f.get("name"):
                 joined[i] = {"id": i, "kind": kind, "genres": [], "rating": None, "votes": 0, "hindi": "", **f}
     for p in playlists:
@@ -479,22 +482,56 @@ def to_meta(f):
     return meta
 
 
+def lacks_episodes(f):
+    """True if Cinemeta, the usual source of episode lists, has none for this series."""
+    req = urllib.request.Request(f"https://v3-cinemeta.strem.io/meta/series/{f['id']}.json",
+                                 headers={"User-Agent": "nuvio-playlists"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return not (json.loads(r.read()).get("meta") or {}).get("videos")
+    except urllib.error.HTTPError as e:
+        return e.code == 404
+    except (OSError, http.client.HTTPException, ValueError):
+        return False
+
+
+def series_list(config, results, pool):
+    """What the YouTube search (youtube.js) needs to know about every series in the rows."""
+    shown = {f["id"]: f for p in config["playlists"] if kind_of(p) == "series" for f in results[p["id"]]}
+    local_language = [f for f in shown.values() if f["language"] != "en"]
+    missing = {f["id"] for f, gone in zip(local_language, pool.map(lacks_episodes, local_language)) if gone}
+    listed = {}
+    for i, f in shown.items():
+        names = list(dict.fromkeys(filter(None, (f["name"], f.get("tmdb_name"), f.get("original")))))
+        listed[i] = {"names": names, "year": int(f["released"][:4]), "language": f["language"],
+                     "seasons": f.get("season_sizes", {})}
+        if i in missing:
+            listed[i].update(meta=to_meta(f), released=f["released"])
+    print(f"{len(listed)} series can be searched on YouTube, {len(missing)} get their episode list from it")
+    return listed
+
+
 def write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
 
 
-def write_site(config, results, today, memory, left):
+def write_site(config, results, today, memory, left, series):
     shutil.rmtree(OUT, ignore_errors=True)
     OUT.mkdir()
     (OUT / MEMORY).write_bytes(gzip.compress(json.dumps(memory, separators=(",", ":")).encode("utf-8")))
     note = f"<p>{left} titles still to look up; the next build continues.</p>" if left else ""
+    write_json(OUT / "series.json", series)
+    resources = ["catalog", {"name": "stream", "types": ["series"], "idPrefixes": ["tt"]}]
+    no_episodes = sorted(i for i, s in series.items() if "meta" in s)
+    if no_episodes:       # whole ids, so other series keep the details of the user's own metadata addon
+        resources.append({"name": "meta", "types": ["series"], "idPrefixes": no_episodes})
     write_json(OUT / "manifest.json", {
         "id": "community.my-nuvio-playlists",
-        "version": f"1.{today:%Y%m%d}.0",
+        "version": f"2.{today:%Y%m%d}.0",
         "name": config["addon_name"],
-        "description": "Personal film playlists by IMDb score. Rebuilt daily.",
-        "resources": ["catalog"], "types": ["movie", "series"], "idPrefixes": ["tt"],
+        "description": "Personal playlists by IMDb score, rebuilt daily. Finds series episodes on YouTube.",
+        "resources": resources, "types": ["movie", "series"], "idPrefixes": ["tt"],
         "catalogs": [{"type": kind_of(p), "id": p["id"], "name": p["name"],
                       "extra": [{"name": "skip", "isRequired": False}]} for p in config["playlists"]]})
     for p in config["playlists"]:
@@ -540,7 +577,9 @@ def main():
         print(f"{p['name']}: {len(results[p['id']])} films")
         if not results[p["id"]] and not p.get("may_be_empty"):   # stop here, so yesterday's working list stays online
             sys.exit(f"'{p['name']}' came out empty, so nothing was published.")
-    write_site(config, results, today, memory, left)
+    with ThreadPoolExecutor(WORKERS) as pool:
+        series = series_list(config, results, pool)
+    write_site(config, results, today, memory, left, series)
     print(f"Finished after {time.monotonic() - START:.0f} seconds")
 
 
