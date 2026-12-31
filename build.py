@@ -9,6 +9,7 @@ import html
 import http.client
 import json
 import os
+import random
 import re
 import shutil
 import sys
@@ -407,6 +408,27 @@ def select(p, films):
     return sorted(chosen, key=keys[p.get("sort", "newest")], reverse=True)
 
 
+def surprise(p, results, today):
+    """A daily mix from other rows. Each row's good films form a fixed shuffled ring, and every
+    day takes the next few, so nothing comes back until the whole ring has been shown."""
+    picked = {}
+    for source in p["mix"]:
+        ring = [f for f in results[source["from"]] if f["at_home"] and f["rating"] is not None
+                and f["rating"] >= source["rating_from"] and f["votes"] >= source["min_votes"]]
+        ring.sort(key=lambda f: random.Random(f["id"]).random())
+        start, taken = today.toordinal() * source["count"], 0
+        for n in range(len(ring)):
+            f = ring[(start + n) % len(ring)]
+            if taken == source["count"]:
+                break
+            if f["id"] not in picked:
+                picked[f["id"]] = f
+                taken += 1
+    films = list(picked.values())
+    random.Random(today.toordinal()).shuffle(films)
+    return films
+
+
 def to_meta(f):
     meta = {"id": f["id"], "type": f["kind"], "name": f["name"], "posterShape": "poster",
             "releaseInfo": f["released"][:4],
@@ -468,7 +490,7 @@ def main():
         sys.exit("TMDB_API_KEY is missing. Add it to the Cloudflare Pages project's variables.")
     today = date.today()
     config = json.loads(Path("playlists.json").read_text(encoding="utf-8"))
-    playlists = config["playlists"]
+    playlists = [p for p in config["playlists"] if "mix" not in p]
     memory = load_memory(config)
     series_names = {}
     scored = load_scored_films(playlists, series_names)
@@ -476,7 +498,8 @@ def main():
     with ThreadPoolExecutor(WORKERS) as pool:
         left = sum(look_up(memory, scored, today, pool, playlists, kind, series_names) for kind in ("movie", "series"))
     films = join(memory, scored, series_names, playlists, today)
-    results = {p["id"]: select(p, films) for p in config["playlists"]}
+    results = {p["id"]: select(p, films) for p in playlists}
+    results.update({p["id"]: surprise(p, results, today) for p in config["playlists"] if "mix" in p})
     for p in config["playlists"]:
         print(f"{p['name']}: {len(results[p['id']])} films")
         if not results[p["id"]] and not p.get("may_be_empty"):   # stop here, so yesterday's working list stays online

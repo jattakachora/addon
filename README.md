@@ -12,3 +12,5 @@ Addon link: `https://addon-aj2.pages.dev/manifest.json`
 "Hindi dubbed" rows go by the Hindi titles IMDb lists. No free source confirms the audio track.
 
 Series rows use `"type": "series"`. `sci_fi` decides which side a show falls on, because TMDB has one shared genre for sci-fi and fantasy series.
+
+A row with `"mix"` (Surprise Me) picks a few films from other rows each day, without repeats until each pool has been used up.

@@ -3,6 +3,18 @@
   "site_url": "https://addon-aj2.pages.dev",
   "playlists": [
     {
+      "id": "surprise-me",
+      "name": "Surprise Me",
+      "mix": [
+        {"from": "english-6-9-plus", "count": 12, "rating_from": 7.3, "min_votes": 20000},
+        {"from": "sci-fi-6-plus", "count": 8, "rating_from": 6.8, "min_votes": 20000},
+        {"from": "hindi-6-5-plus", "count": 8, "rating_from": 7.0, "min_votes": 2000},
+        {"from": "punjabi", "count": 6, "rating_from": 6.5, "min_votes": 200},
+        {"from": "hindi-dubbed-indian", "count": 3, "rating_from": 7.2, "min_votes": 5000},
+        {"from": "hindi-dubbed-foreign", "count": 3, "rating_from": 7.5, "min_votes": 20000}
+      ]
+    },
+    {
       "id": "sci-fi-6-plus",
       "name": "Sci-Fi 6+",
       "genres": ["Sci-Fi"],
